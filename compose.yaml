@@ -1,0 +1,20 @@
+services:
+  app:
+    build: .
+    image: commit-watch:local
+    ports:
+      - "127.0.0.1:3000:3000"
+    environment:
+      NODE_ENV: production
+      DATABASE_PATH: /app/data/commit-watch.sqlite
+      GITHUB_TOKEN: ${GITHUB_TOKEN:-}
+      RESEND_API_KEY: ${RESEND_API_KEY:-}
+      EMAIL_FROM: ${EMAIL_FROM:-}
+      APP_BASE_URL: ${APP_BASE_URL:-http://127.0.0.1:3000}
+    volumes:
+      - commit_watch_data:/app/data
+    init: true
+    restart: unless-stopped
+
+volumes:
+  commit_watch_data:

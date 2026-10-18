@@ -28,6 +28,20 @@ Open [http://127.0.0.1:3000](http://127.0.0.1:3000). The app listens on loopback
 
 The SQLite database is created at `data/commit-watch.sqlite`. Set `DATABASE_PATH` in `.env.local` to choose another location. Back up this file to preserve repositories, roster, settings, cached commit details, and reports.
 
+## Run with Docker
+
+Docker Compose builds and starts the production app, applies database migrations on startup, and stores SQLite in a named Docker volume so it survives container restarts and rebuilds. SQLite is embedded in the app, so it does not need its own database container.
+
+With GitHub CLI authenticated (`gh auth login -h github.com` once if needed), run:
+
+```bash
+GITHUB_TOKEN="$(gh auth token)" docker compose up --build
+```
+
+To run without a token (public repositories only), use `docker compose up --build`. Open [http://localhost:3000](http://localhost:3000). Stop the app with `docker compose down`; the database volume remains available the next time you start it.
+
+Compose can also read `GITHUB_TOKEN` and optional integration variables such as `RESEND_API_KEY` from the shell environment or a local `.env` file. The token is passed only to the server container and is never baked into the image.
+
 ## Optional integrations
 
 Public repositories work without a GitHub token. To raise GitHub's API rate limit, set `GITHUB_TOKEN` in `.env.local` to a token that can read public repositories. The token stays on the server and is never sent to the browser.

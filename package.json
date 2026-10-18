@@ -9,6 +9,7 @@
     "dev": "next dev --hostname 127.0.0.1",
     "build": "next build",
     "start": "next start --hostname 127.0.0.1",
+    "start:docker": "next start --hostname 0.0.0.0",
     "lint": "eslint . --ignore-pattern .next --ignore-pattern dist --ignore-pattern .wrangler --ignore-pattern .sites-runtime",
     "typecheck": "tsc --noEmit",
     "test": "vitest run",
