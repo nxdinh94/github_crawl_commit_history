@@ -16,6 +16,14 @@ npm run db:migrate
 npm run dev
 ```
 
+To run with the authenticated GitHub API rate limit, authenticate GitHub CLI once with `gh auth login -h github.com`, then start the app with:
+
+```bash
+GITHUB_TOKEN="$(gh auth token)" npm run dev
+```
+
+The token is read server-side for the **Run now** crawl and repository detail pages. It is never sent to the browser.
+
 Open [http://127.0.0.1:3000](http://127.0.0.1:3000). The app listens on loopback, so it is available only from this computer. Use **Run now** to create a report; scans are not scheduled automatically.
 
 The SQLite database is created at `data/commit-watch.sqlite`. Set `DATABASE_PATH` in `.env.local` to choose another location. Back up this file to preserve repositories, roster, settings, cached commit details, and reports.

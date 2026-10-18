@@ -1,0 +1,1 @@
+ALTER TABLE `contributor_summaries` ADD `repositories_json` text;

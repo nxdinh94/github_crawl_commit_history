@@ -9,9 +9,9 @@ import {
   rosterMembers,
   settings,
 } from "@/db/schema";
-import { createGitHubClient } from "@/lib/github";
+import { createGitHubClient, type FullCommitDetails } from "@/lib/github";
 import { aggregateCommits, getPreviousWeekRange, normalizeUsername } from "@/lib/monitor";
-import type { CrawlStatus, RepositoryResult, Settings, WeeklyReport } from "@/lib/types";
+import type { ContributorRepositorySummary, CrawlStatus, RepositoryResult, Settings, WeeklyReport } from "@/lib/types";
 
 export const DEFAULT_SETTINGS: Settings = {
   timezone: "Asia/Bangkok",
@@ -54,6 +54,7 @@ export async function getReportByRunId(runId: string): Promise<WeeklyReport | nu
     db.select().from(repositoryRuns).where(eq(repositoryRuns.crawlRunId, runId)),
     db.select().from(contributorSummaries).where(eq(contributorSummaries.crawlRunId, runId)),
   ]);
+  const committedRepositories = repositoryRows.filter((row) => row.commitCount > 0);
   return {
     id: run.id,
     weekStart: run.weekStart,
@@ -68,6 +69,11 @@ export async function getReportByRunId(runId: string): Promise<WeeklyReport | nu
       deletions: row.deletions,
       changedFiles: row.changedFiles,
       status: row.status as WeeklyReport["contributors"][number]["status"],
+      repositories: parseContributorRepositories(row.repositoriesJson) ?? (
+        committedRepositories.length === 1 && row.commitCount > 0
+          ? [{ repositoryId: committedRepositories[0].repositoryId, owner: committedRepositories[0].owner, name: committedRepositories[0].name, commitCount: row.commitCount }]
+          : []
+      ),
     })),
     repositoryResults: repositoryRows.map((row) => ({
       repositoryId: row.repositoryId,
@@ -80,6 +86,23 @@ export async function getReportByRunId(runId: string): Promise<WeeklyReport | nu
     errorSummary: run.errorSummary,
     notificationStatus: run.notificationStatus,
   };
+}
+
+function parseContributorRepositories(value: string | null): ContributorRepositorySummary[] | null {
+  if (!value) return null;
+  try {
+    const parsed = JSON.parse(value) as unknown;
+    if (!Array.isArray(parsed)) return null;
+    return parsed.filter((item): item is ContributorRepositorySummary => Boolean(
+      item && typeof item === "object" &&
+      "repositoryId" in item && typeof item.repositoryId === "string" &&
+      "owner" in item && typeof item.owner === "string" &&
+      "name" in item && typeof item.name === "string" &&
+      "commitCount" in item && typeof item.commitCount === "number",
+    ));
+  } catch {
+    return null;
+  }
 }
 
 export async function getReportByWeek(weekStart: string) {
@@ -108,6 +131,32 @@ export function integrationStatus() {
     email: Boolean(process.env.RESEND_API_KEY && process.env.EMAIL_FROM),
     database: true,
   };
+}
+
+export function createServerGitHubClient() {
+  const db = getDb();
+  return createGitHubClient({
+    token: process.env.GITHUB_TOKEN,
+    cache: {
+      async get(sha) {
+        const [cached] = await db.select().from(commitDetailsCache).where(eq(commitDetailsCache.sha, sha)).limit(1);
+        return cached ? { additions: cached.additions, deletions: cached.deletions, changedFiles: cached.changedFiles } : null;
+      },
+      async set(sha, details) {
+        const values = { ...details, fetchedAt: new Date().toISOString() };
+        await db.insert(commitDetailsCache).values({ sha, ...values }).onConflictDoUpdate({ target: commitDetailsCache.sha, set: values });
+      },
+      async getFull(sha) {
+        const [cached] = await db.select().from(commitDetailsCache).where(eq(commitDetailsCache.sha, sha)).limit(1);
+        if (!cached?.detailsJson) return null;
+        try { return JSON.parse(cached.detailsJson) as FullCommitDetails; } catch { return null; }
+      },
+      async setFull(sha, details) {
+        const values = { additions: details.additions, deletions: details.deletions, changedFiles: details.changedFiles, detailsJson: JSON.stringify(details), fetchedAt: new Date().toISOString() };
+        await db.insert(commitDetailsCache).values({ sha, ...values }).onConflictDoUpdate({ target: commitDetailsCache.sha, set: values });
+      },
+    },
+  });
 }
 
 export async function sendAlertEmail(report: WeeklyReport, configured: Settings) {
@@ -160,34 +209,27 @@ export async function crawlWeek(weekStart: string, weekEnd: string, settingsValu
     notificationStatus: "not_sent",
   });
 
-  const github = createGitHubClient({
-    token: process.env.GITHUB_TOKEN,
-    cache: {
-      async get(sha) {
-        const [cached] = await db.select().from(commitDetailsCache).where(eq(commitDetailsCache.sha, sha)).limit(1);
-        return cached ? {
-          additions: cached.additions,
-          deletions: cached.deletions,
-          changedFiles: cached.changedFiles,
-        } : null;
-      },
-      async set(sha, details) {
-        const values = { ...details, fetchedAt: new Date().toISOString() };
-        await db.insert(commitDetailsCache).values({ sha, ...values }).onConflictDoUpdate({
-          target: commitDetailsCache.sha,
-          set: values,
-        });
-      },
-    },
-  });
+  const github = createServerGitHubClient();
 
   const allCommits = [];
   const repositoryResults: RepositoryResult[] = [];
+  const repositoryContributions: Array<{ repositoryId: string; owner: string; name: string; githubUsername: string; commitCount: number }> = [];
   const errors: string[] = [];
   for (const repo of repoRows) {
     try {
       const result = await github.collectCommits(repo.owner, repo.name, weekStart, weekEnd);
       allCommits.push(...result.commits);
+      for (const contributor of aggregateCommits(result.commits, [], settingsValue.shallowThreshold)) {
+        if (contributor.commitCount > 0) {
+          repositoryContributions.push({
+            repositoryId: repo.id,
+            owner: repo.owner,
+            name: repo.name,
+            githubUsername: contributor.githubUsername,
+            commitCount: contributor.commitCount,
+          });
+        }
+      }
       const hasErrors = result.errors.length > 0;
       const errorMessage = hasErrors ? summarizeErrors(result.errors) : null;
       const status: CrawlStatus = hasErrors ? "completed_with_errors" : "completed";
@@ -221,11 +263,17 @@ export async function crawlWeek(weekStart: string, weekEnd: string, settingsValu
     }
   }
 
-  const contributors = aggregateCommits(
+  const aggregatedContributors = aggregateCommits(
     allCommits,
     rosterRows.map((member) => member.githubUsername),
     settingsValue.shallowThreshold,
   );
+  const contributors: WeeklyReport["contributors"] = aggregatedContributors.map((item) => ({
+    ...item,
+    repositories: repositoryContributions
+      .filter((repo) => normalizeUsername(repo.githubUsername) === normalizeUsername(item.githubUsername))
+      .map(({ repositoryId, owner, name, commitCount }) => ({ repositoryId, owner, name, commitCount })),
+  }));
   for (const item of contributors) {
     await db.insert(contributorSummaries).values({
       id: `${runId}-${normalizeUsername(item.githubUsername)}`,
@@ -236,6 +284,7 @@ export async function crawlWeek(weekStart: string, weekEnd: string, settingsValu
       additions: item.additions,
       deletions: item.deletions,
       changedFiles: item.changedFiles,
+      repositoriesJson: JSON.stringify(item.repositories),
       status: item.status,
     });
   }

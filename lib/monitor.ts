@@ -79,6 +79,86 @@ export function getPreviousWeekRange(now = new Date(), timezone = "Asia/Bangkok"
   };
 }
 
+export type DateOnlyRange = { startDate: string; endDate: string; since: string; until: string };
+
+export function isDateOnly(value: string | null | undefined): value is string {
+  if (!value || !/^\d{4}-\d{2}-\d{2}$/.test(value)) return false;
+  const parsed = new Date(`${value}T00:00:00.000Z`);
+  return !Number.isNaN(parsed.getTime()) && parsed.toISOString().slice(0, 10) === value;
+}
+
+export function getDateOnlyRange(startDate: string, endDate: string, timezone = "Asia/Bangkok"): DateOnlyRange {
+  if (!isDateOnly(startDate) || !isDateOnly(endDate) || startDate > endDate) {
+    throw new Error("Choose a valid date range.");
+  }
+  return {
+    startDate,
+    endDate,
+    since: zonedToUtc({ ...dateOnlyParts(startDate), hour: 0, minute: 0, second: 0 }, timezone).toISOString(),
+    until: zonedToUtc({ ...dateOnlyParts(endDate), hour: 23, minute: 59, second: 59 }, timezone).toISOString(),
+  };
+}
+
+export function getCurrentConsistencyRange(now = new Date(), timezone = "Asia/Bangkok") {
+  const local = getLocalParts(now, timezone);
+  return getDateOnlyRange(`${local.year}-08-01`, `${local.year}-12-31`, timezone);
+}
+
+export function getWeeklyConsistency(
+  commits: Array<{ date: string | null }>,
+  startDate: string,
+  endDate: string,
+  timezone = "Asia/Bangkok",
+) {
+  if (!isDateOnly(startDate) || !isDateOnly(endDate) || startDate > endDate) {
+    throw new Error("Choose a valid date range.");
+  }
+  const buckets: Array<{ startDate: string; endDate: string; commitCount: number }> = [];
+  let cursor = dateOnlyParts(startDate);
+  const end = dateOnlyParts(endDate);
+  while (compareDateParts(cursor, end) <= 0) {
+    const day = new Date(Date.UTC(cursor.year, cursor.month - 1, cursor.day)).getUTCDay();
+    const daysUntilSunday = day === 0 ? 0 : 7 - day;
+    const bucketEnd = addDateParts(cursor, Math.min(daysUntilSunday, daysBetween(cursor, end)));
+    buckets.push({ startDate: formatDateOnly(cursor), endDate: formatDateOnly(bucketEnd), commitCount: 0 });
+    cursor = addDateParts(bucketEnd, 1);
+  }
+  for (const commit of commits) {
+    if (!commit.date) continue;
+    const localDate = getLocalDateOnly(new Date(commit.date), timezone);
+    const bucket = buckets.find((item) => item.startDate <= localDate && localDate <= item.endDate);
+    if (bucket) bucket.commitCount += 1;
+  }
+  return buckets;
+}
+
+function dateOnlyParts(value: string) {
+  const [year, month, day] = value.split("-").map(Number);
+  return { year, month, day };
+}
+
+function formatDateOnly(value: { year: number; month: number; day: number }) {
+  return `${String(value.year).padStart(4, "0")}-${String(value.month).padStart(2, "0")}-${String(value.day).padStart(2, "0")}`;
+}
+
+function compareDateParts(left: { year: number; month: number; day: number }, right: { year: number; month: number; day: number }) {
+  return Date.UTC(left.year, left.month - 1, left.day) - Date.UTC(right.year, right.month - 1, right.day);
+}
+
+function addDateParts(value: { year: number; month: number; day: number }, days: number) {
+  const date = new Date(Date.UTC(value.year, value.month - 1, value.day + days));
+  return { year: date.getUTCFullYear(), month: date.getUTCMonth() + 1, day: date.getUTCDate() };
+}
+
+function daysBetween(left: { year: number; month: number; day: number }, right: { year: number; month: number; day: number }) {
+  return Math.round((Date.UTC(right.year, right.month - 1, right.day) - Date.UTC(left.year, left.month - 1, left.day)) / 86_400_000);
+}
+
+function getLocalDateOnly(date: Date, timezone: string) {
+  const local = getLocalParts(date, timezone);
+  return `${String(local.year).padStart(4, "0")}-${String(local.month).padStart(2, "0")}-${String(local.day).padStart(2, "0")}`;
+}
+
 function getLocalParts(date: Date, timezone: string) {
   const parts = new Intl.DateTimeFormat("en-US", {
     timeZone: timezone,
@@ -90,7 +170,7 @@ function getLocalParts(date: Date, timezone: string) {
   return { year: get("year"), month: get("month"), day: get("day") };
 }
 
-function zonedToUtc(
+export function zonedToUtc(
   value: { year: number; month: number; day: number; hour: number; minute: number; second: number },
   timezone: string,
 ) {

@@ -1,4 +1,5 @@
 import type { CommitRecord, CommitStats } from "./monitor";
+import type { CommitFileChange } from "./types";
 
 const API_ROOT = "https://api.github.com";
 const API_VERSION = "2026-03-10";
@@ -8,24 +9,53 @@ const MAX_RETRIES = 3;
 const MAX_RETRY_DELAY_MS = 60_000;
 
 export type CommitDetails = CommitStats;
+export type FullCommitDetails = CommitDetails & {
+  sha: string;
+  githubUsername: string;
+  authorName: string | null;
+  authorAvatarUrl: string | null;
+  date: string | null;
+  message: string;
+  htmlUrl: string | null;
+  files: CommitFileChange[];
+};
 
 export type CommitDetailsCache = {
   get(sha: string): Promise<CommitDetails | null>;
   set(sha: string, details: CommitDetails): Promise<void>;
+  getFull?: (sha: string) => Promise<FullCommitDetails | null>;
+  setFull?: (sha: string, details: FullCommitDetails) => Promise<void>;
 };
 
-type GitHubCommitItem = {
+export type GitHubCommitItem = {
   sha: string;
-  author?: { login?: string | null } | null;
+  html_url?: string | null;
+  author?: { login?: string | null; avatar_url?: string | null } | null;
   commit?: {
+    message?: string | null;
     author?: { date?: string | null; email?: string | null; name?: string | null } | null;
-    committer?: { date?: string | null } | null;
+    committer?: { date?: string | null; name?: string | null } | null;
   };
 };
 
 type GitHubCommitDetails = {
+  sha?: string;
+  html_url?: string;
+  author?: { login?: string | null; avatar_url?: string | null } | null;
+  commit?: {
+    message?: string | null;
+    author?: { date?: string | null; name?: string | null; email?: string | null } | null;
+    committer?: { date?: string | null; name?: string | null } | null;
+  };
   stats?: { additions?: number; deletions?: number } | null;
-  files?: unknown[];
+  files?: Array<{
+    filename?: string;
+    status?: string;
+    additions?: number;
+    deletions?: number;
+    changes?: number;
+    patch?: string;
+  }>;
 };
 type GitHubRepository = { private?: boolean };
 
@@ -143,10 +173,7 @@ export function createGitHubClient(options: {
     }
   }
 
-  async function getCommitDetails(owner: string, repo: string, sha: string): Promise<CommitDetails> {
-    const cached = await options.cache?.get(sha);
-    if (cached) return cached;
-
+  async function fetchCommitDetails(owner: string, repo: string, sha: string): Promise<FullCommitDetails> {
     const firstPage = new URL(
       `${API_ROOT}/repos/${encodeURIComponent(owner)}/${encodeURIComponent(repo)}/commits/${encodeURIComponent(sha)}`,
     );
@@ -156,6 +183,16 @@ export function createGitHubClient(options: {
     let deletions: number | null = null;
     let fileCount = 0;
     let filesAvailable = true;
+    const files: CommitFileChange[] = [];
+    let summary = {
+      sha,
+      githubUsername: `unknown-${sha.slice(0, 7)}`,
+      authorName: null as string | null,
+      authorAvatarUrl: null as string | null,
+      date: null as string | null,
+      message: "(no commit message)",
+      htmlUrl: null as string | null,
+    };
     let first = true;
 
     while (page) {
@@ -164,17 +201,55 @@ export function createGitHubClient(options: {
       const response = await request(page);
       const body = await response.json() as GitHubCommitDetails;
       if (first) {
+        summary = {
+          sha: body.sha || sha,
+          githubUsername: body.author?.login || body.commit?.author?.email || body.commit?.author?.name || `unknown-${sha.slice(0, 7)}`,
+          authorName: body.commit?.author?.name || body.commit?.committer?.name || null,
+          authorAvatarUrl: body.author?.avatar_url || null,
+          date: body.commit?.committer?.date || body.commit?.author?.date || null,
+          message: body.commit?.message || "(no commit message)",
+          htmlUrl: body.html_url || null,
+        };
         additions = typeof body.stats?.additions === "number" ? body.stats.additions : null;
         deletions = typeof body.stats?.deletions === "number" ? body.stats.deletions : null;
         first = false;
       }
-      if (Array.isArray(body.files)) fileCount += body.files.length;
-      else filesAvailable = false;
+      if (Array.isArray(body.files)) {
+        fileCount += body.files.length;
+        for (const file of body.files) {
+          if (!file.filename) continue;
+          files.push({
+            filename: file.filename,
+            status: file.status ?? null,
+            additions: typeof file.additions === "number" ? file.additions : null,
+            deletions: typeof file.deletions === "number" ? file.deletions : null,
+            changes: typeof file.changes === "number" ? file.changes : null,
+            patch: typeof file.patch === "string" ? file.patch : null,
+          });
+        }
+      } else filesAvailable = false;
       page = getNextPage(response.headers.get("link"), page);
     }
 
-    const details = { additions, deletions, changedFiles: filesAvailable ? fileCount : null };
-    await options.cache?.set(sha, details);
+    const details = { ...summary, additions, deletions, changedFiles: filesAvailable ? fileCount : null, files };
+    await options.cache?.set(sha, { additions, deletions, changedFiles: details.changedFiles });
+    await options.cache?.setFull?.(sha, details);
+    return details;
+  }
+
+  async function getCommitDetails(owner: string, repo: string, sha: string): Promise<CommitDetails> {
+    const cached = await options.cache?.get(sha);
+    if (cached) return cached;
+
+    const details = await fetchCommitDetails(owner, repo, sha);
+    return { additions: details.additions, deletions: details.deletions, changedFiles: details.changedFiles };
+  }
+
+  async function getCommitDetailsWithFiles(owner: string, repo: string, sha: string): Promise<FullCommitDetails> {
+    const cached = await options.cache?.getFull?.(sha);
+    if (cached) return cached;
+
+    const details = await fetchCommitDetails(owner, repo, sha);
     return details;
   }
 
@@ -209,7 +284,7 @@ export function createGitHubClient(options: {
     return { commits: records, errors };
   }
 
-  return { listCommits, assertPublicRepository, getCommitDetails, collectCommits };
+  return { listCommits, assertPublicRepository, getCommitDetails, getCommitDetailsWithFiles, collectCommits };
 }
 
 function getNextPage(linkHeader: string | null, currentPage: URL): URL | null {

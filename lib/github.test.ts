@@ -53,6 +53,38 @@ describe("GitHub REST client", () => {
     expect(fetcher).toHaveBeenCalledTimes(2);
   });
 
+  it("returns full file changes, patches, and metadata while reusing the full-detail cache", async () => {
+    const fullCache = new Map<string, Awaited<ReturnType<ReturnType<typeof createGitHubClient>["getCommitDetailsWithFiles"]>>>();
+    const fetcher = vi.fn(async (_input: RequestInfo | URL, init?: RequestInit) => {
+      expect(new Headers(init?.headers).get("Authorization")).toBe("Bearer test-token");
+      return jsonResponse({
+        sha: "abc1234",
+        html_url: "https://github.com/teacher/project/commit/abc1234",
+        author: { login: "ada", avatar_url: "https://avatars.example/ada" },
+        commit: { message: "Add detail view", author: { name: "Ada Lovelace", date: timestamp } },
+        stats: { additions: 8, deletions: 3 },
+        files: [{ filename: "src/app.ts", status: "modified", additions: 8, deletions: 3, changes: 11, patch: "@@ -1 +1 @@" }],
+      });
+    });
+    const client = createGitHubClient({
+      token: "test-token",
+      fetcher,
+      cache: {
+        async get() { return null; },
+        async set() { return undefined; },
+        async getFull(sha) { return fullCache.get(sha) ?? null; },
+        async setFull(sha, details) { fullCache.set(sha, details); },
+      },
+    });
+
+    const first = await client.getCommitDetailsWithFiles("teacher", "project", "abc1234");
+    const second = await client.getCommitDetailsWithFiles("teacher", "project", "abc1234");
+    expect(first.message).toBe("Add detail view");
+    expect(first.files[0]?.patch).toBe("@@ -1 +1 @@");
+    expect(second).toEqual(first);
+    expect(fetcher).toHaveBeenCalledTimes(1);
+  });
+
   it("retries transient rate limits using Retry-After", async () => {
     const sleep = vi.fn(async () => undefined);
     const fetcher = vi.fn()

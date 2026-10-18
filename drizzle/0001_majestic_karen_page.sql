@@ -1,0 +1,1 @@
+ALTER TABLE `commit_details_cache` ADD `details_json` text;

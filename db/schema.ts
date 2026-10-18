@@ -62,6 +62,7 @@ export const contributorSummaries = sqliteTable("contributor_summaries", {
   additions: integer("additions"),
   deletions: integer("deletions"),
   changedFiles: integer("changed_files"),
+  repositoriesJson: text("repositories_json"),
   status: text("status").notNull(),
 }, (table) => ({ runIndex: index("idx_contributor_summaries_crawl").on(table.crawlRunId), usernameIndex: index("idx_contributor_summaries_username").on(table.githubUsername) }));
 
@@ -70,5 +71,6 @@ export const commitDetailsCache = sqliteTable("commit_details_cache", {
   additions: integer("additions"),
   deletions: integer("deletions"),
   changedFiles: integer("changed_files"),
+  detailsJson: text("details_json"),
   fetchedAt: text("fetched_at").notNull().default(sql`CURRENT_TIMESTAMP`),
 });
