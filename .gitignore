@@ -47,3 +47,7 @@ next-env.d.ts
 /.codex/
 /outputs/
 /work/
+
+# local verification artifacts
+/.playwright-cli/
+/output/verification/

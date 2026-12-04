@@ -3,136 +3,252 @@
 import Link from "next/link";
 import { useParams } from "next/navigation";
 import { useCallback, useEffect, useMemo, useState } from "react";
-import { AlertTriangle, ArrowLeft, ArrowUpRight, CalendarDays, ChevronDown, FileDiff, GitCommitHorizontal, LoaderCircle } from "lucide-react";
+import { AlertTriangle, ArrowLeft, ArrowUpRight, ChevronDown, Copy, FileDiff, GitCommitHorizontal, LoaderCircle, RotateCw } from "lucide-react";
+import { toast } from "sonner";
+import { Button } from "@/components/ui/button";
+import { Avatar, EmptyState, PageHeader, Panel, SkeletonRows } from "@/components/workspace/ui";
+import { apiRequest, errorText } from "@/components/workspace/workspace-provider";
+import { formatDate, formatNumber, formatRange, formatShortDate, parseDate, plural } from "@/lib/format";
 import type { CommitDetail, CommitSummary, RepositoryActivity } from "@/lib/types";
+import { cn } from "@/lib/utils";
 
-function formatDate(value: string | null) {
-  if (!value) return "Unknown date";
-  return new Intl.DateTimeFormat("en-GB", { day: "2-digit", month: "short", year: "numeric" }).format(new Date(value));
-}
+type Range = { start: string; end: string };
+const PRESETS = [4, 8, 12, 26] as const;
 
-function formatDateTime(value: string | null) {
-  if (!value) return "Unknown date";
-  return new Intl.DateTimeFormat("en-GB", { day: "2-digit", month: "short", year: "numeric", hour: "2-digit", minute: "2-digit" }).format(new Date(value));
+function isoDay(date: Date) { return `${date.getFullYear()}-${String(date.getMonth() + 1).padStart(2, "0")}-${String(date.getDate()).padStart(2, "0")}`; }
+function presetRange(weeks: number): Range {
+  const today = new Date();
+  const monday = new Date(today); monday.setDate(today.getDate() - ((today.getDay() + 6) % 7) - (weeks - 1) * 7);
+  return { start: isoDay(monday), end: isoDay(today) };
 }
-
-function formatNumber(value: number | null) {
-  return value === null ? "—" : new Intl.NumberFormat("en-US").format(value);
-}
-
-function shortMessage(message: string) {
-  return message.split("\n")[0] || "(no commit message)";
-}
-
-async function fetchJson<T>(path: string): Promise<T> {
-  const response = await fetch(path, { headers: { "Content-Type": "application/json" } });
-  const payload = await response.json().catch(() => null) as { error?: string } | T | null;
-  if (!response.ok) throw new Error(payload && typeof payload === "object" && "error" in payload ? payload.error || "Request failed." : "Request failed.");
-  return payload as T;
-}
+function shortMessage(message: string) { return message.split("\n")[0] || "(no commit message)"; }
 
 export default function RepositoryDetailPage() {
   const params = useParams<{ id: string }>();
-  const repositoryId = params.id;
+  const repositoryId = decodeURIComponent(params.id);
   const [activity, setActivity] = useState<RepositoryActivity | null>(null);
-  const [startDate, setStartDate] = useState("");
-  const [endDate, setEndDate] = useState("");
+  const [draft, setDraft] = useState<Range>({ start: "", end: "" });
+  const [preset, setPreset] = useState<number | null>(null);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
-  const [expandedSha, setExpandedSha] = useState<string | null>(null);
-  const [detailBySha, setDetailBySha] = useState<Record<string, CommitDetail>>({});
-  const [detailLoading, setDetailLoading] = useState<string | null>(null);
-  const [detailErrors, setDetailErrors] = useState<Record<string, string>>({});
+  const [author, setAuthor] = useState<string | null>(null);
 
-  const loadActivity = useCallback(async (range?: { start: string; end: string }) => {
+  const load = useCallback(async (range?: Range) => {
     setLoading(true);
     setError(null);
     try {
       const query = range ? `?start=${encodeURIComponent(range.start)}&end=${encodeURIComponent(range.end)}` : "";
-      const result = await fetchJson<RepositoryActivity>(`/api/repositories/${encodeURIComponent(repositoryId)}/activity${query}`);
+      const result = await apiRequest<RepositoryActivity>(`/api/repositories/${encodeURIComponent(repositoryId)}/activity${query}`);
       setActivity(result);
-      setStartDate(result.startDate);
-      setEndDate(result.endDate);
-      setExpandedSha(null);
+      setDraft({ start: result.startDate, end: result.endDate });
+      setAuthor(null);
     } catch (requestError) {
-      setError(requestError instanceof Error ? requestError.message : "Repository activity could not be loaded.");
-    } finally {
-      setLoading(false);
-    }
+      setError(errorText(requestError));
+    } finally { setLoading(false); }
   }, [repositoryId]);
 
-  useEffect(() => { void loadActivity(); }, [loadActivity]);
+  // Fetch the default window once the page mounts.
+  useEffect(() => { void load(); }, [load]); // eslint-disable-line react-hooks/set-state-in-effect
 
-  const toggleCommit = async (commit: CommitSummary) => {
-    if (expandedSha === commit.sha) {
-      setExpandedSha(null);
-      return;
+  const authors = useMemo(() => {
+    const map = new Map<string, { username: string; avatar: string | null; count: number }>();
+    for (const commit of activity?.commits ?? []) {
+      const entry = map.get(commit.githubUsername) ?? { username: commit.githubUsername, avatar: commit.authorAvatarUrl, count: 0 };
+      entry.count += 1;
+      map.set(commit.githubUsername, entry);
     }
-    setExpandedSha(commit.sha);
-    if (detailBySha[commit.sha] || detailLoading === commit.sha) return;
-    setDetailLoading(commit.sha);
-    setDetailErrors((current) => ({ ...current, [commit.sha]: "" }));
-    try {
-      const result = await fetchJson<{ commit: CommitDetail }>(`/api/repositories/${encodeURIComponent(repositoryId)}/commits/${encodeURIComponent(commit.sha)}`);
-      setDetailBySha((current) => ({ ...current, [commit.sha]: result.commit }));
-    } catch (requestError) {
-      setDetailErrors((current) => ({ ...current, [commit.sha]: requestError instanceof Error ? requestError.message : "Commit details could not be loaded." }));
-    } finally {
-      setDetailLoading(null);
+    return [...map.values()].sort((a, b) => b.count - a.count);
+  }, [activity]);
+
+  const commits = useMemo(() => (activity?.commits ?? []).filter((commit) => !author || commit.githubUsername === author), [activity, author]);
+  const groups = useMemo(() => {
+    const byDay = new Map<string, CommitSummary[]>();
+    for (const commit of commits) {
+      const date = parseDate(commit.date);
+      const key = date ? isoDay(date) : "unknown";
+      byDay.set(key, [...(byDay.get(key) ?? []), commit]);
     }
-  };
+    return [...byDay.entries()];
+  }, [commits]);
 
-  const maxWeeklyCount = useMemo(() => Math.max(...(activity?.weeklyConsistency.map((item) => item.commitCount) ?? [0]), 1), [activity]);
+  const back = <Link href="/repositories" className="mb-4 inline-flex items-center gap-1.5 text-[13px] font-medium text-muted-foreground hover:text-ink"><ArrowLeft className="size-4" />Repositories</Link>;
 
-  return <main className="repository-detail-page">
-    <div className="repository-detail-wrap">
-      <Link href="/" className="back-link"><ArrowLeft size={14} /> Back to workspace</Link>
-      {loading ? <DetailLoading /> : error ? <DetailError message={error} onRetry={() => void loadActivity(startDate && endDate ? { start: startDate, end: endDate } : undefined)} /> : activity ? <>
-        <header className="repository-detail-header">
-          <div>
-            <p className="eyebrow">Repository activity</p>
-            <h1>{activity.repository.owner}/{activity.repository.name}</h1>
-            <p className="repository-detail-description">Read-only commit history and weekly contribution rhythm for this public repository.</p>
-          </div>
-          <a className="repository-source-link" href={activity.repository.url} target="_blank" rel="noreferrer">Open on GitHub <ArrowUpRight size={14} /></a>
-        </header>
-        <form className="repository-range-bar" onSubmit={(event) => { event.preventDefault(); if (startDate && endDate) void loadActivity({ start: startDate, end: endDate }); }}>
-          <div className="range-label"><CalendarDays size={15} /><span>Commit window</span></div>
-          <label>From<input type="date" value={startDate} onChange={(event) => setStartDate(event.target.value)} required /></label>
-          <span className="range-separator">to</span>
-          <label>Through<input type="date" value={endDate} onChange={(event) => setEndDate(event.target.value)} required /></label>
-          <button type="submit" className="range-submit" disabled={!startDate || !endDate || loading}>Apply range</button>
-        </form>
-        <div className="repository-detail-grid">
-          <section className="panel commit-history-panel">
-            <div className="panel-heading"><div><p className="eyebrow">Commit history</p><h2>{activity.commits.length} {activity.commits.length === 1 ? "commit" : "commits"}</h2></div><span className="panel-meta">{formatDate(activity.startDate)} — {formatDate(activity.endDate)}</span></div>
-            {activity.commits.length ? <div className="commit-list">{activity.commits.map((commit) => <CommitRow key={commit.sha} commit={commit} detail={detailBySha[commit.sha]} expanded={expandedSha === commit.sha} loading={detailLoading === commit.sha} error={detailErrors[commit.sha]} onToggle={() => void toggleCommit(commit)} />)}</div> : <div className="empty-state repository-empty"><div className="empty-orbit"><GitCommitHorizontal size={22} /></div><strong>No commits in this window</strong><span>Try a wider date range or check the repository’s public history.</span></div>}
-          </section>
-          <ConsistencyPanel activity={activity} maxWeeklyCount={maxWeeklyCount} />
+  if (error && !activity) {
+    return <>{back}<div className="card"><EmptyState icon={AlertTriangle} title="Repository activity unavailable" action={<Button variant="outline" size="sm" onClick={() => void load(draft.start && draft.end ? draft : undefined)}><RotateCw />Try again</Button>}>{error}</EmptyState></div></>;
+  }
+
+  const weeks = activity?.weeklyConsistency ?? [];
+  const maxWeek = Math.max(1, ...weeks.map((week) => week.commitCount));
+  const activeWeeks = weeks.filter((week) => week.commitCount > 0).length;
+
+  return (
+    <>
+      {back}
+      <PageHeader title={activity ? activity.repository.name : "Loading…"}
+        meta={activity ? <span>{activity.repository.owner}</span> : null}
+        description="Commits, file changes, and the week-by-week rhythm of this repository."
+        actions={activity ? <Button variant="outline" size="sm" asChild><a href={activity.repository.url} target="_blank" rel="noreferrer">Open on GitHub <ArrowUpRight /></a></Button> : null} />
+
+      {/* Range controls */}
+      <form className="card mb-6 flex flex-col gap-3 p-3 md:flex-row md:items-center" onSubmit={(event) => { event.preventDefault(); if (draft.start && draft.end) { setPreset(null); void load(draft); } }}>
+        <div role="group" aria-label="Quick ranges" className="inline-flex self-start rounded-lg border border-line bg-sunken p-0.5">
+          {PRESETS.map((weeksBack) => (
+            <button key={weeksBack} type="button" aria-pressed={preset === weeksBack} disabled={loading}
+              onClick={() => { setPreset(weeksBack); void load(presetRange(weeksBack)); }}
+              className={cn("rounded-md px-2.5 py-1 text-[13px] font-medium text-muted-foreground hover:text-ink", preset === weeksBack && "bg-surface text-ink shadow-card")}>
+              {weeksBack}w
+            </button>
+          ))}
         </div>
-      </> : null}
+        <div className="flex flex-1 flex-wrap items-center gap-2 text-[13px]">
+          <label className="flex items-center gap-2"><span className="text-muted-foreground">From</span>
+            <input type="date" required value={draft.start} max={draft.end || undefined} onChange={(event) => setDraft({ ...draft, start: event.target.value })} className="h-9 rounded-md border border-line-strong bg-surface px-2 text-ink" />
+          </label>
+          <label className="flex items-center gap-2"><span className="text-muted-foreground">to</span>
+            <input type="date" required value={draft.end} min={draft.start || undefined} onChange={(event) => setDraft({ ...draft, end: event.target.value })} className="h-9 rounded-md border border-line-strong bg-surface px-2 text-ink" />
+          </label>
+          <Button type="submit" variant="outline" size="sm" disabled={loading || !draft.start || !draft.end || (activity?.startDate === draft.start && activity?.endDate === draft.end)}>Apply</Button>
+        </div>
+        {loading && activity ? <span className="flex items-center gap-2 text-[13px] text-muted-foreground"><LoaderCircle className="size-4 animate-spin" />Loading…</span> : null}
+      </form>
+      {error && activity ? <p role="alert" className="mb-4 flex items-center gap-2 text-[14px] text-alert"><AlertTriangle className="size-4" />{error}</p> : null}
+
+      {!activity ? <div className="card"><SkeletonRows rows={6} /></div> : (
+        <div className={cn("grid items-start gap-6 xl:grid-cols-[minmax(0,1fr)_340px]", loading && "opacity-60 transition-opacity")}>
+          <Panel title={author ? `${plural(commits.length, "commit")} by ${author}` : plural(activity.commits.length, "commit")}
+            description={formatRange(activity.startDate, activity.endDate)}
+            actions={author ? <Button variant="ghost" size="sm" onClick={() => setAuthor(null)}>Show everyone</Button> : null}>
+            {groups.length ? (
+              <div className="border-t border-line">
+                {groups.map(([day, dayCommits]) => (
+                  <section key={day} aria-label={day === "unknown" ? "Unknown date" : formatDate(day)}>
+                    <h3 className="sticky top-14 z-[1] border-b border-line bg-sunken/90 px-5 py-1.5 text-[12px] font-semibold text-muted-foreground backdrop-blur">
+                      {day === "unknown" ? "Unknown date" : new Intl.DateTimeFormat("en-GB", { weekday: "long", day: "numeric", month: "short", year: "numeric" }).format(parseDate(`${day}T12:00:00`) ?? new Date())}
+                    </h3>
+                    <ul className="divide-y divide-line">{dayCommits.map((commit) => <CommitRow key={commit.sha} repositoryId={repositoryId} commit={commit} />)}</ul>
+                  </section>
+                ))}
+              </div>
+            ) : <EmptyState compact icon={GitCommitHorizontal} title="No commits in this window">Try a wider date range.</EmptyState>}
+          </Panel>
+
+          <div className="space-y-6 xl:sticky xl:top-20">
+            <Panel title="Consistency" description={`${activeWeeks} of ${plural(weeks.length, "week")} had commits`}>
+              <div className="border-t border-line p-5">
+                <ol className="grid grid-cols-[repeat(auto-fill,minmax(22px,1fr))] gap-1.5" aria-label="Commits per week">
+                  {weeks.map((week) => {
+                    const level = week.commitCount === 0 ? 0 : Math.max(1, Math.ceil((week.commitCount / maxWeek) * 3));
+                    const label = `Week of ${formatShortDate(week.startDate)}: ${plural(week.commitCount, "commit")}`;
+                    return <li key={week.startDate} tabIndex={0} title={label} aria-label={label} className={cn("aspect-square rounded-[5px]", `heat-${level}`)} />;
+                  })}
+                </ol>
+                {weeks.length ? <div className="mt-2 flex justify-between text-[12px] text-muted-foreground"><span>{formatShortDate(weeks[0].startDate)}</span><span>{formatShortDate(weeks[weeks.length - 1].endDate)}</span></div> : null}
+                <div className="mt-3 flex items-center justify-end gap-1 text-[12px] text-muted-foreground" aria-hidden="true">Less{[0, 1, 2, 3].map((level) => <i key={level} className={cn("size-3 rounded-[3px]", `heat-${level}`)} />)}More</div>
+              </div>
+            </Panel>
+
+            <Panel title="Contributors" description={authors.length ? "Click to filter commits" : undefined}>
+              {authors.length ? (
+                <ul className="border-t border-line py-1">
+                  {authors.map((entry) => (
+                    <li key={entry.username}>
+                      <button type="button" aria-pressed={author === entry.username} onClick={() => setAuthor(author === entry.username ? null : entry.username)}
+                        className={cn("flex w-full items-center gap-3 px-5 py-2 text-left hover:bg-sunken", author === entry.username && "bg-brand-soft hover:bg-brand-soft")}>
+                        <Avatar username={entry.username} src={entry.avatar} size={26} />
+                        <span className="min-w-0 flex-1 truncate text-[14px] font-medium text-ink">{entry.username}</span>
+                        <span className="relative h-1.5 w-16 overflow-hidden rounded-full bg-sunken" aria-hidden="true"><span className="absolute inset-y-0 left-0 rounded-full bg-brand" style={{ width: `${(entry.count / authors[0].count) * 100}%` }} /></span>
+                        <span className="tabular w-8 text-right text-[13px] text-muted-foreground">{entry.count}</span>
+                      </button>
+                    </li>
+                  ))}
+                </ul>
+              ) : <p className="border-t border-line px-5 py-4 text-[14px] text-muted-foreground">Nobody committed in this window.</p>}
+            </Panel>
+          </div>
+        </div>
+      )}
+    </>
+  );
+}
+
+function CommitRow({ repositoryId, commit }: { repositoryId: string; commit: CommitSummary }) {
+  const [open, setOpen] = useState(false);
+  const [detail, setDetail] = useState<CommitDetail | null>(null);
+  const [loading, setLoading] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+
+  const toggle = async () => {
+    const next = !open;
+    setOpen(next);
+    if (!next || detail || loading) return;
+    setLoading(true); setError(null);
+    try {
+      const result = await apiRequest<{ commit: CommitDetail }>(`/api/repositories/${encodeURIComponent(repositoryId)}/commits/${encodeURIComponent(commit.sha)}`);
+      setDetail(result.commit);
+    } catch (requestError) { setError(errorText(requestError)); } finally { setLoading(false); }
+  };
+  const time = parseDate(commit.date);
+  const body = commit.message.split("\n").slice(1).join("\n").trim();
+
+  return (
+    <li>
+      <div className="flex items-start gap-3 px-5 py-3">
+        <Avatar username={commit.githubUsername} src={commit.authorAvatarUrl} size={28} />
+        <button type="button" onClick={() => void toggle()} aria-expanded={open} className="group min-w-0 flex-1 text-left">
+          <span className="block font-medium text-ink group-hover:text-brand">{shortMessage(commit.message)}</span>
+          <span className="block text-[13px] text-muted-foreground">
+            <span className="font-medium text-ink-soft">{commit.githubUsername}</span>
+            {time ? <> · {new Intl.DateTimeFormat("en-GB", { hour: "2-digit", minute: "2-digit" }).format(time)}</> : null}
+            {body ? " · has description" : ""}
+          </span>
+        </button>
+        <button type="button" title="Copy full SHA" onClick={() => { void navigator.clipboard?.writeText(commit.sha).then(() => toast.success("Commit SHA copied")); }}
+          className="hidden shrink-0 items-center gap-1 rounded-md border border-line px-1.5 py-0.5 font-mono text-[12px] text-muted-foreground hover:border-line-strong hover:text-ink sm:inline-flex">
+          {commit.sha.slice(0, 7)}<Copy className="size-3" />
+        </button>
+        <button type="button" onClick={() => void toggle()} aria-label={open ? "Hide file changes" : "Show file changes"} className="grid size-7 shrink-0 place-items-center rounded-md text-muted-foreground hover:bg-sunken hover:text-ink">
+          <ChevronDown className={cn("size-4 transition-transform", open && "rotate-180")} />
+        </button>
+      </div>
+      {open ? (
+        <div className="space-y-3 px-5 pb-4 sm:pl-[60px]">
+          {body ? <pre className="rounded-lg bg-sunken p-3 font-sans text-[13px] whitespace-pre-wrap text-ink-soft">{body}</pre> : null}
+          {loading ? <p className="flex items-center gap-2 text-[13px] text-muted-foreground"><LoaderCircle className="size-4 animate-spin" />Loading file changes…</p>
+            : error ? <p className="flex items-center gap-2 text-[13px] text-alert"><AlertTriangle className="size-4" />{error}</p>
+            : detail ? (
+              <>
+                <div className="tabular flex flex-wrap items-center gap-x-4 gap-y-1 text-[13px]">
+                  <span className="text-ink-soft">{plural(detail.changedFiles ?? detail.files.length, "file")} changed</span>
+                  <span className="font-medium text-add">+{formatNumber(detail.additions)}</span>
+                  <span className="font-medium text-del">−{formatNumber(detail.deletions)}</span>
+                  {commit.htmlUrl ? <a href={commit.htmlUrl} target="_blank" rel="noreferrer" className="ml-auto inline-flex items-center gap-1 text-brand hover:underline">View on GitHub <ArrowUpRight className="size-3" /></a> : null}
+                </div>
+                {detail.files.length ? detail.files.map((file) => <FileDiffView key={file.filename} file={file} />)
+                  : <p className="flex items-center gap-2 text-[13px] text-muted-foreground"><FileDiff className="size-4" />GitHub didn&apos;t return file details for this commit.</p>}
+              </>
+            ) : null}
+        </div>
+      ) : null}
+    </li>
+  );
+}
+
+function FileDiffView({ file }: { file: CommitDetail["files"][number] }) {
+  const [open, setOpen] = useState((file.patch?.split("\n").length ?? 0) <= 60);
+  const statusTone = file.status === "added" ? "bg-ok-soft text-ok" : file.status === "removed" ? "bg-alert-soft text-alert" : "bg-sunken text-muted-foreground";
+  return (
+    <div className="overflow-hidden rounded-lg border border-line">
+      <button type="button" onClick={() => setOpen(!open)} aria-expanded={open} disabled={!file.patch} className="flex w-full items-center gap-2 bg-surface px-3 py-2 text-left enabled:hover:bg-sunken">
+        <ChevronDown className={cn("size-3.5 shrink-0 text-muted-foreground transition-transform", !open && "-rotate-90", !file.patch && "invisible")} />
+        <span className={cn("rounded px-1.5 py-px text-[11px] font-semibold capitalize", statusTone)}>{file.status ?? "changed"}</span>
+        <code className="min-w-0 flex-1 truncate font-mono text-[12px] text-ink" title={file.filename}>{file.filename}</code>
+        <span className="tabular shrink-0 text-[12px]"><span className="text-add">+{formatNumber(file.additions)}</span> <span className="text-del">−{formatNumber(file.deletions)}</span></span>
+      </button>
+      {open && file.patch ? (
+        <pre className="diff">{file.patch.split("\n").map((line, index) => (
+          <span key={index} className={line.startsWith("@@") ? "d-hunk" : line.startsWith("+") ? "d-add" : line.startsWith("-") ? "d-del" : undefined}>{line || " "}</span>
+        ))}</pre>
+      ) : !file.patch ? <p className="border-t border-line bg-sunken px-3 py-2 text-[12px] text-muted-foreground">Patch unavailable (binary or too large).</p> : null}
     </div>
-  </main>;
+  );
 }
-
-function CommitRow({ commit, detail, expanded, loading, error, onToggle }: { commit: CommitSummary; detail?: CommitDetail; expanded: boolean; loading: boolean; error?: string; onToggle: () => void }) {
-  return <article className={`commit-card ${expanded ? "commit-card-expanded" : ""}`}>
-    <button className="commit-card-trigger" onClick={onToggle} aria-expanded={expanded}>
-      <span className="commit-card-icon"><GitCommitHorizontal size={16} /></span>
-      <span className="commit-card-main"><strong>{shortMessage(commit.message)}</strong><span>{commit.githubUsername}{commit.authorName ? ` · ${commit.authorName}` : ""}</span></span>
-      <span className="commit-card-meta"><span>{formatDateTime(commit.date)}</span><code>{commit.sha.slice(0, 7)}</code></span>
-      <ChevronDown size={16} className={`commit-chevron ${expanded ? "commit-chevron-open" : ""}`} />
-    </button>
-    {expanded ? <div className="commit-card-details">{loading ? <div className="commit-detail-loading"><LoaderCircle size={15} className="spin" /> Loading file changes…</div> : error ? <div className="commit-detail-error"><AlertTriangle size={15} />{error}</div> : detail ? <>
-      <div className="commit-stat-strip"><span><strong>{formatNumber(detail.changedFiles)}</strong> files</span><span className="additions">+{formatNumber(detail.additions)}</span><span className="deletions">-{formatNumber(detail.deletions)}</span>{commit.htmlUrl ? <a href={commit.htmlUrl} target="_blank" rel="noreferrer">View commit <ArrowUpRight size={12} /></a> : null}</div>
-      {detail.files.length ? <div className="file-change-list">{detail.files.map((file) => <div className="file-change" key={`${commit.sha}-${file.filename}`}><div className="file-change-heading"><span className={`file-status file-status-${file.status ?? "changed"}`}>{file.status ?? "changed"}</span><code>{file.filename}</code><span className="file-change-count">+{formatNumber(file.additions)} / -{formatNumber(file.deletions)}</span></div>{file.patch ? <pre className="diff-block"><code>{file.patch}</code></pre> : <p className="diff-unavailable"><FileDiff size={13} /> Patch unavailable for this file.</p>}</div>)}</div> : <p className="diff-unavailable"><FileDiff size={13} /> GitHub did not return file details for this commit.</p>}
-    </> : null}</div> : null}
-  </article>;
-}
-
-function ConsistencyPanel({ activity, maxWeeklyCount }: { activity: RepositoryActivity; maxWeeklyCount: number }) {
-  return <aside className="panel consistency-panel"><div className="panel-heading"><div><p className="eyebrow">Weekly rhythm</p><h2>Commit Consistency</h2></div><span className="panel-meta">{activity.weeklyConsistency.length} weeks</span></div><div className="consistency-summary"><strong>{activity.commits.length}</strong><span>commits across the selected window</span></div><div className="consistency-list">{activity.weeklyConsistency.map((week) => <div className="consistency-row" key={week.startDate}><div className="consistency-week"><span>{formatDate(week.startDate)}</span><span>{formatDate(week.endDate)}</span></div><div className="consistency-track"><span style={{ width: `${Math.max((week.commitCount / maxWeeklyCount) * 100, week.commitCount ? 8 : 0)}%` }} /></div><strong className="consistency-count">{week.commitCount}</strong></div>)}</div><div className="consistency-footer"><span>Weeks run Monday to Sunday</span><span>Empty weeks stay visible</span></div></aside>;
-}
-
-function DetailLoading() { return <div className="detail-state"><LoaderCircle size={24} className="spin" /><strong>Loading repository activity…</strong><span>Reading the selected GitHub history.</span></div>; }
-function DetailError({ message, onRetry }: { message: string; onRetry: () => void }) { return <div className="detail-state detail-state-error"><AlertTriangle size={24} /><strong>Repository activity unavailable</strong><span>{message}</span><button className="range-submit" onClick={onRetry}>Try again</button></div>; }
