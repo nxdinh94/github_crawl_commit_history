@@ -46,7 +46,7 @@ Compose can also read `GITHUB_TOKEN` and optional integration variables such as 
 
 Public repositories work without a GitHub token. To raise GitHub's API rate limit, set `GITHUB_TOKEN` in `.env.local` to a token that can read public repositories. The token stays on the server and is never sent to the browser.
 
-For alert emails, set `RESEND_API_KEY`, `EMAIL_FROM`, and optionally `APP_BASE_URL` in `.env.local`. Email delivery remains disabled until an alert address is saved in Settings.
+For email delivery, set `RESEND_API_KEY`, `EMAIL_FROM`, and optionally `APP_BASE_URL` in `.env.local`. Imported repositories use the latest GitHub commit `.patch` endpoint to discover an owner email, shown on the Repositories page. Weekly alert delivery remains disabled until an alert address is saved in Settings; manual owner reminders are available when the repository owner has no commit in the latest report window.
 
 ## Development commands
 

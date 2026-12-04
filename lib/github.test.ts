@@ -28,6 +28,26 @@ describe("GitHub REST client", () => {
     expect(fetcher).toHaveBeenCalledTimes(31);
   });
 
+  it("follows pagination links that use the numeric /repositories/:id form", async () => {
+    const fetcher = vi.fn(async (input: RequestInfo | URL) => {
+      const page = Number(new URL(input.toString()).searchParams.get("page") ?? 1);
+      const link = page < 3 ? `<https://api.github.com/repositories/1363386859/commits?per_page=100&page=${page + 1}>; rel="next"` : undefined;
+      return jsonResponse([{ sha: `commit-${page}` }], link ? { Link: link } : undefined);
+    });
+    const client = createGitHubClient({ fetcher });
+
+    const commits = await client.listCommits("Thuyan7", "EngCoach.", timestamp, timestamp);
+
+    expect(commits.map((commit) => commit.sha)).toEqual(["commit-1", "commit-2", "commit-3"]);
+  });
+
+  it("rejects pagination links that leave the GitHub repository API", async () => {
+    const fetcher = vi.fn(async () => jsonResponse([{ sha: "a" }], { Link: '<https://api.github.com/user/emails?page=2>; rel="next"' }));
+    const client = createGitHubClient({ fetcher });
+
+    await expect(client.listCommits("teacher", "project", timestamp, timestamp)).rejects.toThrow("invalid pagination URL");
+  });
+
   it("counts changed files across pages and reuses cached commit details", async () => {
     const cache = new Map<string, { additions: number | null; deletions: number | null; changedFiles: number | null }>();
     const fetcher = vi.fn(async (input: RequestInfo | URL) => {

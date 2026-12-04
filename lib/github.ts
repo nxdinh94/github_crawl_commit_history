@@ -7,6 +7,7 @@ const PAGE_SIZE = "100";
 const REQUEST_TIMEOUT_MS = 20_000;
 const MAX_RETRIES = 3;
 const MAX_RETRY_DELAY_MS = 60_000;
+const PATCH_REQUEST_TIMEOUT_MS = 10_000;
 
 export type CommitDetails = CommitStats;
 export type FullCommitDetails = CommitDetails & {
@@ -37,6 +38,8 @@ export type GitHubCommitItem = {
     committer?: { date?: string | null; name?: string | null } | null;
   };
 };
+
+export type LatestCommit = GitHubCommitItem & { sha: string };
 
 type GitHubCommitDetails = {
   sha?: string;
@@ -164,6 +167,37 @@ export function createGitHubClient(options: {
     return commits;
   }
 
+  async function getLatestCommit(owner: string, repo: string): Promise<LatestCommit | null> {
+    const url = new URL(`${API_ROOT}/repos/${encodeURIComponent(owner)}/${encodeURIComponent(repo)}/commits`);
+    url.searchParams.set("per_page", "1");
+    const response = await request(url);
+    const body = await response.json() as unknown;
+    if (!Array.isArray(body)) throw new Error("GitHub returned an invalid latest commit response.");
+    const commit = body[0] as GitHubCommitItem | undefined;
+    return commit?.sha ? { ...commit, sha: commit.sha } : null;
+  }
+
+  async function getCommitPatchEmail(owner: string, repo: string, sha: string): Promise<string | null> {
+    const url = new URL(`https://github.com/${encodeURIComponent(owner)}/${encodeURIComponent(repo)}/commit/${encodeURIComponent(sha)}.patch`);
+    let response: Response;
+    try {
+      response = await fetcher(url, {
+        headers: {
+          Accept: "text/x-patch",
+          "User-Agent": "commit-watch",
+          ...(options.token ? { Authorization: `Bearer ${options.token}` } : {}),
+        },
+        signal: AbortSignal.timeout(PATCH_REQUEST_TIMEOUT_MS),
+      });
+    } catch (error) {
+      throw error instanceof Error ? error : new Error("GitHub commit patch request failed.");
+    }
+    if (!response.ok) {
+      throw new GitHubApiError(`GitHub commit patch returned ${response.status}.`, response.status);
+    }
+    return parseCommitPatchEmail(await response.text());
+  }
+
   async function assertPublicRepository(owner: string, repo: string) {
     const url = new URL(`${API_ROOT}/repos/${encodeURIComponent(owner)}/${encodeURIComponent(repo)}`);
     const response = await request(url);
@@ -284,7 +318,15 @@ export function createGitHubClient(options: {
     return { commits: records, errors };
   }
 
-  return { listCommits, assertPublicRepository, getCommitDetails, getCommitDetailsWithFiles, collectCommits };
+  return { listCommits, getLatestCommit, getCommitPatchEmail, assertPublicRepository, getCommitDetails, getCommitDetailsWithFiles, collectCommits };
+}
+
+const PATCH_EMAIL_PATTERN = /([A-Z0-9.!#$%&'*+/=?^_`{|}~-]+@[A-Z0-9](?:[A-Z0-9-]{0,61}[A-Z0-9])?(?:\.[A-Z0-9](?:[A-Z0-9-]{0,61}[A-Z0-9])?)+)/i;
+
+export function parseCommitPatchEmail(patch: string): string | null {
+  const header = patch.match(/^(?:From|Author):[^\r\n]*$/gim)?.find((line) => PATCH_EMAIL_PATTERN.test(line));
+  const email = header?.match(PATCH_EMAIL_PATTERN)?.[1] ?? patch.match(/^From:[^\r\n]*$/im)?.[0]?.match(PATCH_EMAIL_PATTERN)?.[1];
+  return email ? email.toLowerCase() : null;
 }
 
 function getNextPage(linkHeader: string | null, currentPage: URL): URL | null {
@@ -292,7 +334,8 @@ function getNextPage(linkHeader: string | null, currentPage: URL): URL | null {
   const next = [...linkHeader.matchAll(/<([^>]+)>\s*;\s*rel="?next"?/gi)][0]?.[1];
   if (!next) return null;
   const nextPage = new URL(next, currentPage);
-  if (nextPage.origin !== API_ROOT || !nextPage.pathname.startsWith("/repos/")) {
+  // GitHub may paginate by numeric repository id (/repositories/123/commits) instead of /repos/owner/name.
+  if (nextPage.origin !== API_ROOT || !/^\/(?:repos\/[^/]+\/[^/]+|repositories\/\d+)\//.test(nextPage.pathname)) {
     throw new Error("GitHub returned an invalid pagination URL.");
   }
   return nextPage;

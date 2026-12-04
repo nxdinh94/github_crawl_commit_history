@@ -11,7 +11,7 @@ import {
 } from "@/db/schema";
 import { createGitHubClient, type FullCommitDetails } from "@/lib/github";
 import { aggregateCommits, getPreviousWeekRange, normalizeUsername } from "@/lib/monitor";
-import type { ContributorRepositorySummary, CrawlStatus, RepositoryResult, Settings, WeeklyReport } from "@/lib/types";
+import type { ContributorRepositorySummary, CrawlStatus, Repository, RepositoryResult, Settings, WeeklyReport } from "@/lib/types";
 
 export const DEFAULT_SETTINGS: Settings = {
   timezone: "Asia/Bangkok",
@@ -85,6 +85,7 @@ export async function getReportByRunId(runId: string): Promise<WeeklyReport | nu
     })),
     errorSummary: run.errorSummary,
     notificationStatus: run.notificationStatus,
+    completedAt: run.completedAt ?? run.startedAt ?? run.createdAt,
   };
 }
 
@@ -113,6 +114,15 @@ export async function getReportByWeek(weekStart: string) {
 export async function getLatestReport() {
   const [run] = await getDb().select().from(crawlRuns).orderBy(desc(crawlRuns.weekStart)).limit(1);
   return run ? getReportByRunId(run.id) : null;
+}
+
+export function getRepositoryOwnerCommitCount(report: Pick<WeeklyReport, "contributors" | "repositoryResults">, repositoryId: string, owner: string) {
+  const contributor = report.contributors.find((item) => normalizeUsername(item.githubUsername) === normalizeUsername(owner));
+  const repositoryContribution = contributor?.repositories.find((repository) => repository.repositoryId === repositoryId);
+  if (repositoryContribution) return repositoryContribution.commitCount;
+  return contributor && report.repositoryResults.length === 1 && report.repositoryResults[0]?.repositoryId === repositoryId
+    ? contributor.commitCount
+    : 0;
 }
 
 export async function getReportList() {
@@ -159,6 +169,30 @@ export function createServerGitHubClient() {
   });
 }
 
+type RepositoryRow = typeof repositories.$inferSelect;
+
+export async function hydrateRepositoryOwnerEmail(repository: RepositoryRow): Promise<RepositoryRow> {
+  if (repository.ownerEmail || repository.ownerEmailFetchedAt) return repository;
+
+  const fetchedAt = new Date().toISOString();
+  try {
+    const github = createServerGitHubClient();
+    const latest = await github.getLatestCommit(repository.owner, repository.name);
+    const ownerEmail = latest ? await github.getCommitPatchEmail(repository.owner, repository.name, latest.sha) : null;
+    const values = { ownerEmail, ownerEmailCommitSha: latest?.sha ?? null, ownerEmailFetchedAt: fetchedAt };
+    await getDb().update(repositories).set(values).where(eq(repositories.id, repository.id));
+    return { ...repository, ...values };
+  } catch (error) {
+    logError("Repository owner email lookup failed", error, { repository: `${repository.owner}/${repository.name}` });
+    await getDb().update(repositories).set({ ownerEmailFetchedAt: fetchedAt }).where(eq(repositories.id, repository.id));
+    return { ...repository, ownerEmailFetchedAt: fetchedAt };
+  }
+}
+
+export async function hydrateRepositoryOwnerEmails(rows: RepositoryRow[]) {
+  return Promise.all(rows.map((row) => hydrateRepositoryOwnerEmail(row)));
+}
+
 export async function sendAlertEmail(report: WeeklyReport, configured: Settings) {
   const apiKey = process.env.RESEND_API_KEY;
   const from = process.env.EMAIL_FROM;
@@ -185,6 +219,41 @@ export async function sendAlertEmail(report: WeeklyReport, configured: Settings)
     throw error;
   }
   return { status: "sent" };
+}
+
+export async function sendRepositoryReminderEmail(
+  repository: Pick<Repository, "owner" | "name" | "ownerEmail">,
+  report: Pick<WeeklyReport, "weekStart" | "weekEnd">,
+) {
+  const apiKey = process.env.RESEND_API_KEY;
+  const from = process.env.EMAIL_FROM;
+  if (!apiKey || !from || !repository.ownerEmail) {
+    return { status: "skipped" as const, reason: "Email integration or repository owner email is not configured." };
+  }
+
+  const baseUrl = process.env.APP_BASE_URL || "http://127.0.0.1:3000";
+  const repositoryUrl = `https://github.com/${repository.owner}/${repository.name}`;
+  const subject = `Commit Watch · reminder for ${repository.owner}/${repository.name}`;
+  const text = [
+    `Hi ${repository.owner},`,
+    "",
+    `No commit was attributed to you in ${repository.owner}/${repository.name} during the weekly window ${report.weekStart.slice(0, 10)} through ${report.weekEnd.slice(0, 10)}.`,
+    "Please push your work before the next review.",
+    "",
+    `Repository: ${repositoryUrl}`,
+    `Dashboard: ${baseUrl}`,
+  ].join("\n");
+  const response = await fetch("https://api.resend.com/emails", {
+    method: "POST",
+    headers: { Authorization: `Bearer ${apiKey}`, "Content-Type": "application/json" },
+    body: JSON.stringify({ from, to: [repository.ownerEmail], subject, text }),
+  });
+  if (!response.ok) {
+    const error = new Error(`Email provider returned ${response.status}.`);
+    logError("Repository reminder email provider rejected the request", error, { status: response.status, repository: repositoryUrl });
+    throw error;
+  }
+  return { status: "sent" as const, recipient: repository.ownerEmail };
 }
 
 export async function crawlWeek(weekStart: string, weekEnd: string, settingsValue: Settings) {

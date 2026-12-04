@@ -2,12 +2,14 @@ import { asc } from "drizzle-orm";
 import { getDb } from "@/db";
 import { repositories } from "@/db/schema";
 import { parseGitHubUrl } from "@/lib/monitor";
-import { errorMessage, jsonError, logError } from "@/lib/server";
+import { errorMessage, hydrateRepositoryOwnerEmails, jsonError, logError } from "@/lib/server";
 
-export async function GET() {
+export async function GET(request: Request) {
   try {
     const rows = await getDb().select().from(repositories).orderBy(asc(repositories.owner), asc(repositories.name));
-    return Response.json({ repositories: rows });
+    const includeOwnerEmail = new URL(request.url).searchParams.get("includeOwnerEmail") === "true";
+    const hydrated = includeOwnerEmail ? await hydrateRepositoryOwnerEmails(rows) : rows;
+    return Response.json({ repositories: hydrated });
   } catch (error) { return jsonError(error, 500, "GET /api/repositories failed"); }
 }
 
