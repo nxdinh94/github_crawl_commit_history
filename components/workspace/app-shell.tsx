@@ -4,23 +4,22 @@ import Link from "next/link";
 import { usePathname, useRouter } from "next/navigation";
 import { useEffect, useState } from "react";
 import { useTheme } from "next-themes";
-import { BookUser, FolderGit2, History, LayoutDashboard, LoaderCircle, Monitor, Moon, Play, RefreshCw, Settings2, Sun } from "lucide-react";
+import { BookUser, FolderGit2, History, LoaderCircle, Monitor, Moon, Play, RefreshCw, Settings2, Sun, type LucideIcon } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { formatRelative } from "@/lib/format";
 import { cn } from "@/lib/utils";
 import { useWorkspace } from "./workspace-provider";
 
-type NavItem = { href: string; label: string; short: string; icon: typeof LayoutDashboard; match: (path: string) => boolean };
+type NavItem = { href: string; label: string; short: string; icon: LucideIcon; match: (path: string) => boolean };
 
 const navItems: NavItem[] = [
-  { href: "/", label: "Overview", short: "Overview", icon: LayoutDashboard, match: (path) => path === "/" },
+  { href: "/repositories", label: "Repositories", short: "Repos", icon: FolderGit2, match: (path) => path === "/" || path.startsWith("/repositories") },
   { href: "/students", label: "Students", short: "Students", icon: BookUser, match: (path) => path.startsWith("/students") },
-  { href: "/repositories", label: "Repositories", short: "Repos", icon: FolderGit2, match: (path) => path.startsWith("/repositories") },
   { href: "/reports", label: "Reports", short: "Reports", icon: History, match: (path) => path.startsWith("/reports") },
   { href: "/settings", label: "Settings", short: "Settings", icon: Settings2, match: (path) => path.startsWith("/settings") },
 ];
 
-const legacyHashes: Record<string, string> = { overview: "/", repositories: "/repositories", roster: "/students", history: "/reports", settings: "/settings" };
+const legacyHashes: Record<string, string> = { overview: "/repositories", repositories: "/repositories", roster: "/students", history: "/reports", settings: "/settings" };
 
 function BrandMark({ className }: { className?: string }) {
   return (
@@ -63,8 +62,7 @@ export function AppShell({ children }: { children: React.ReactNode }) {
   const pathname = usePathname();
   const router = useRouter();
   const { report, roster, repositories, reports, loading, refresh, runCrawl, crawling, integrations, loaded } = useWorkspace();
-  const followUp = report?.contributors.filter((item) => item.status !== "ok").length ?? 0;
-  const counts: Record<string, number | undefined> = { "/": followUp || undefined, "/students": roster.length || undefined, "/repositories": repositories.length || undefined, "/reports": reports.length || undefined };
+  const counts: Record<string, number | undefined> = { "/students": roster.length || undefined, "/repositories": repositories.length || undefined, "/reports": reports.length || undefined };
   const active = navItems.find((item) => item.match(pathname)) ?? navItems[0];
 
   // Old bookmarks used hash navigation (/#repositories); send them to the real routes.
@@ -91,7 +89,7 @@ export function AppShell({ children }: { children: React.ReactNode }) {
 
       {/* Desktop sidebar */}
       <aside className="fixed inset-y-0 left-0 z-30 hidden w-60 flex-col border-r border-line bg-surface lg:flex" aria-label="Sidebar">
-        <Link href="/" className="flex items-center gap-2.5 px-5 pt-5 pb-6">
+        <Link href="/repositories" className="flex items-center gap-2.5 px-5 pt-5 pb-6">
           <BrandMark className="size-8" />
           <span>
             <span className="block text-[15px] leading-tight font-semibold text-ink">Commit Watch</span>
@@ -129,7 +127,7 @@ export function AppShell({ children }: { children: React.ReactNode }) {
         {/* Top bar */}
         <header className="sticky top-0 z-20 border-b border-line bg-canvas/85 backdrop-blur supports-[backdrop-filter]:bg-canvas/70">
           <div className="mx-auto flex h-14 max-w-[1400px] items-center gap-3 px-4 sm:px-6 lg:px-8">
-            <Link href="/" className="flex items-center gap-2 lg:hidden" aria-label="Commit Watch home"><BrandMark className="size-7" /></Link>
+            <Link href="/repositories" className="flex items-center gap-2 lg:hidden" aria-label="Commit Watch home"><BrandMark className="size-7" /></Link>
             <p className="min-w-0 flex-1 truncate text-[14px] font-semibold text-ink lg:font-medium lg:text-muted-foreground">
               <span className="lg:hidden">{active.label}</span>
               <span className="hidden lg:inline">{report?.completedAt ? <>Last crawl <span className="text-ink">{formatRelative(report.completedAt)}</span></> : loaded ? "No crawl yet" : ""}</span>
