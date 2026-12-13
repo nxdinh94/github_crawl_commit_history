@@ -32,6 +32,12 @@ export const settings = sqliteTable("settings", {
   updatedAt: text("updated_at").notNull().default(sql`CURRENT_TIMESTAMP`),
 });
 
+export const preferences = sqliteTable("preferences", {
+  key: text("key").primaryKey(),
+  value: text("value").notNull(),
+  updatedAt: text("updated_at").notNull().default(sql`CURRENT_TIMESTAMP`),
+});
+
 export const crawlRuns = sqliteTable("crawl_runs", {
   id: text("id").primaryKey(),
   weekStart: text("week_start").notNull(),

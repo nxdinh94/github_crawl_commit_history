@@ -34,7 +34,7 @@ Vercel's filesystem is not persistent, so a local SQLite file would lose data. U
 
 1. Create a database: in the Vercel project, **Storage → Create Database → Turso**, or with the Turso CLI (`turso db create commit-watch`, then `turso db show commit-watch --url` and `turso db tokens create commit-watch`).
 2. Set `TURSO_DATABASE_URL` and `TURSO_AUTH_TOKEN` in the Vercel project's environment variables (plus `GITHUB_TOKEN` and any integration variables).
-3. Apply migrations once from your machine with the same two variables in `.env.local` (or the shell): `npm run db:migrate`. Re-run it whenever new migrations are added.
+3. Deploy. Vercel runs the `vercel-build` script, which applies pending migrations to Turso (`npm run db:migrate`) before `next build`, so new tables and columns are created on every deploy. To migrate by hand, run `npm run db:migrate` with the same two variables in `.env.local` (or the shell).
 4. Optional: copy existing local data with `sqlite3 data/commit-watch.sqlite .dump > dump.sql` and `turso db shell commit-watch < dump.sql` (into an empty database, instead of step 3).
 
 When `TURSO_DATABASE_URL` is set, the app and `npm run db:migrate` use Turso; otherwise they use the local file at `DATABASE_PATH`.

@@ -29,6 +29,13 @@
       "when": 1792385471491,
       "tag": "0003_acoustic_callisto",
       "breakpoints": true
+    },
+    {
+      "idx": 4,
+      "version": "6",
+      "when": 1797174559242,
+      "tag": "0004_activity_range_preference",
+      "breakpoints": true
     }
   ]
 }

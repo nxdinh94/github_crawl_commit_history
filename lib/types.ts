@@ -11,4 +11,5 @@ export type CommitFileChange = { filename: string; status: string | null; additi
 export type CommitSummary = { sha: string; githubUsername: string; authorName: string | null; authorAvatarUrl: string | null; date: string | null; message: string; htmlUrl: string | null; };
 export type CommitDetail = CommitSummary & { additions: number | null; deletions: number | null; changedFiles: number | null; files: CommitFileChange[]; };
 export type WeeklyConsistency = { startDate: string; endDate: string; commitCount: number; };
-export type RepositoryActivity = { repository: Repository; startDate: string; endDate: string; commits: CommitSummary[]; weeklyConsistency: WeeklyConsistency[]; };
+export type ActivityRangePreference = { kind: "preset"; weeks: number } | { kind: "custom"; start: string; end: string };
+export type RepositoryActivity = { repository: Repository; startDate: string; endDate: string; commits: CommitSummary[]; weeklyConsistency: WeeklyConsistency[]; savedRange: ActivityRangePreference | null; };

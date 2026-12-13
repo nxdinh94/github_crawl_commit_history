@@ -2,8 +2,8 @@ import { eq } from "drizzle-orm";
 import { getDb } from "@/db";
 import { repositories } from "@/db/schema";
 import { GitHubApiError } from "@/lib/github";
-import { createServerGitHubClient, errorMessage, jsonError, logError, readSettings } from "@/lib/server";
-import { getCurrentConsistencyRange, getDateOnlyRange, getWeeklyConsistency } from "@/lib/monitor";
+import { createServerGitHubClient, errorMessage, jsonError, logError, readActivityRange, readSettings } from "@/lib/server";
+import { getCurrentConsistencyRange, getDateOnlyRange, getRecentWeeksRange, getWeeklyConsistency } from "@/lib/monitor";
 import type { CommitSummary } from "@/lib/types";
 
 export async function GET(request: Request, context: { params: Promise<{ id: string }> }) {
@@ -12,9 +12,12 @@ export async function GET(request: Request, context: { params: Promise<{ id: str
     const [repository] = await getDb().select().from(repositories).where(eq(repositories.id, decodeURIComponent(id))).limit(1);
     if (!repository) return Response.json({ error: "Repository not found." }, { status: 404 });
 
-    const settings = await readSettings();
+    const [settings, savedRange] = await Promise.all([readSettings(), readActivityRange()]);
     const url = new URL(request.url);
-    const defaultRange = getCurrentConsistencyRange(new Date(), settings.timezone);
+    // No explicit dates: use the saved range (presets roll forward with today), else the school-term default.
+    const defaultRange = savedRange?.kind === "preset" ? getRecentWeeksRange(savedRange.weeks, new Date(), settings.timezone)
+      : savedRange?.kind === "custom" ? { startDate: savedRange.start, endDate: savedRange.end }
+      : getCurrentConsistencyRange(new Date(), settings.timezone);
     const startDate = url.searchParams.get("start") ?? defaultRange.startDate;
     const endDate = url.searchParams.get("end") ?? defaultRange.endDate;
     const range = getDateOnlyRange(startDate, endDate, settings.timezone);
@@ -36,6 +39,7 @@ export async function GET(request: Request, context: { params: Promise<{ id: str
       endDate: range.endDate,
       commits,
       weeklyConsistency: getWeeklyConsistency(commits, range.startDate, range.endDate, settings.timezone),
+      savedRange,
     });
   } catch (error) {
     logError("GET /api/repositories/:id/activity failed", error);

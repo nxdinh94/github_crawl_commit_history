@@ -7,9 +7,9 @@ import { AlertTriangle, ArrowLeft, ArrowUpRight, ChevronDown, Copy, FileDiff, Gi
 import { toast } from "sonner";
 import { Button } from "@/components/ui/button";
 import { Avatar, EmptyState, PageHeader, Panel, SkeletonRows } from "@/components/workspace/ui";
-import { apiRequest, errorText } from "@/components/workspace/workspace-provider";
+import { apiRequest, errorText, logClientError } from "@/components/workspace/workspace-provider";
 import { formatDate, formatNumber, formatRange, formatShortDate, parseDate, plural } from "@/lib/format";
-import type { CommitDetail, CommitSummary, RepositoryActivity } from "@/lib/types";
+import type { ActivityRangePreference, CommitDetail, CommitSummary, RepositoryActivity } from "@/lib/types";
 import { cn } from "@/lib/utils";
 
 type Range = { start: string; end: string };
@@ -41,13 +41,24 @@ export default function RepositoryDetailPage() {
       const result = await apiRequest<RepositoryActivity>(`/api/repositories/${encodeURIComponent(repositoryId)}/activity${query}`);
       setActivity(result);
       setDraft({ start: result.startDate, end: result.endDate });
+      if (!range) setPreset(result.savedRange?.kind === "preset" ? result.savedRange.weeks : null);
       setAuthor(null);
     } catch (requestError) {
       setError(errorText(requestError));
     } finally { setLoading(false); }
   }, [repositoryId]);
 
-  // Fetch the default window once the page mounts.
+  // Remember the chosen range in the database so every repository page and device opens with it.
+  const choose = useCallback((saved: ActivityRangePreference, range: Range) => {
+    setPreset(saved.kind === "preset" ? saved.weeks : null);
+    void load(range);
+    apiRequest("/api/preferences/activity-range", { method: "PUT", body: JSON.stringify(saved) }).catch((saveError) => {
+      logClientError("Saving the activity range failed", saveError);
+      toast.error("Range not saved", { description: errorText(saveError) });
+    });
+  }, [load]);
+
+  // Fetch the saved (or default) window once the page mounts.
   useEffect(() => { void load(); }, [load]); // eslint-disable-line react-hooks/set-state-in-effect
 
   const authors = useMemo(() => {
@@ -90,11 +101,11 @@ export default function RepositoryDetailPage() {
         actions={activity ? <Button variant="outline" size="sm" asChild><a href={activity.repository.url} target="_blank" rel="noreferrer">Open on GitHub <ArrowUpRight /></a></Button> : null} />
 
       {/* Range controls */}
-      <form className="card mb-6 flex flex-col gap-3 p-3 md:flex-row md:items-center" onSubmit={(event) => { event.preventDefault(); if (draft.start && draft.end) { setPreset(null); void load(draft); } }}>
+      <form className="card mb-6 flex flex-col gap-3 p-3 md:flex-row md:items-center" onSubmit={(event) => { event.preventDefault(); if (draft.start && draft.end) choose({ kind: "custom", start: draft.start, end: draft.end }, draft); }}>
         <div role="group" aria-label="Quick ranges" className="inline-flex self-start rounded-lg border border-line bg-sunken p-0.5">
           {PRESETS.map((weeksBack) => (
             <button key={weeksBack} type="button" aria-pressed={preset === weeksBack} disabled={loading}
-              onClick={() => { setPreset(weeksBack); void load(presetRange(weeksBack)); }}
+              onClick={() => choose({ kind: "preset", weeks: weeksBack }, presetRange(weeksBack))}
               className={cn("rounded-md px-2.5 py-1 text-[13px] font-medium text-muted-foreground hover:text-ink", preset === weeksBack && "bg-surface text-ink shadow-card")}>
               {weeksBack}w
             </button>

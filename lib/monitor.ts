@@ -104,6 +104,16 @@ export function getCurrentConsistencyRange(now = new Date(), timezone = "Asia/Ba
   return getDateOnlyRange(`${local.year}-08-01`, `${local.year}-12-31`, timezone);
 }
 
+/** The last `weeks` calendar weeks (Monday start) up to today, in the given timezone. */
+export function getRecentWeeksRange(weeks: number, now = new Date(), timezone = "Asia/Bangkok") {
+  const today = getLocalParts(now, timezone);
+  const todayUtc = new Date(Date.UTC(today.year, today.month - 1, today.day));
+  const start = new Date(todayUtc);
+  start.setUTCDate(todayUtc.getUTCDate() - ((todayUtc.getUTCDay() + 6) % 7) - (weeks - 1) * 7);
+  const startDate = formatDateOnly({ year: start.getUTCFullYear(), month: start.getUTCMonth() + 1, day: start.getUTCDate() });
+  return getDateOnlyRange(startDate, formatDateOnly(today), timezone);
+}
+
 export function getWeeklyConsistency(
   commits: Array<{ date: string | null }>,
   startDate: string,

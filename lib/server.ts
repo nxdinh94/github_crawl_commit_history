@@ -7,11 +7,12 @@ import {
   repositories,
   repositoryRuns,
   rosterMembers,
+  preferences,
   settings,
 } from "@/db/schema";
 import { createGitHubClient, type FullCommitDetails } from "@/lib/github";
-import { aggregateCommits, getPreviousWeekRange, normalizeUsername } from "@/lib/monitor";
-import type { ContributorRepositorySummary, CrawlStatus, Repository, RepositoryResult, Settings, WeeklyReport } from "@/lib/types";
+import { aggregateCommits, getPreviousWeekRange, isDateOnly, normalizeUsername } from "@/lib/monitor";
+import type { ActivityRangePreference, ContributorRepositorySummary, CrawlStatus, Repository, RepositoryResult, Settings, WeeklyReport } from "@/lib/types";
 
 export const DEFAULT_SETTINGS: Settings = {
   timezone: "Asia/Bangkok",
@@ -44,6 +45,36 @@ export async function readSettings(): Promise<Settings> {
     alertEmail: row.alertEmail,
     notificationsEnabled: row.notificationsEnabled,
   } : DEFAULT_SETTINGS;
+}
+
+const ACTIVITY_RANGE_KEY = "repository_activity_range";
+export const ACTIVITY_RANGE_PRESETS = [4, 8, 12, 26] as const;
+
+export function parseActivityRange(value: unknown): ActivityRangePreference | null {
+  if (!value || typeof value !== "object") return null;
+  const item = value as Record<string, unknown>;
+  if (item.kind === "preset" && ACTIVITY_RANGE_PRESETS.includes(item.weeks as never)) return { kind: "preset", weeks: item.weeks as number };
+  if (item.kind === "custom" && isDateOnly(item.start as string) && isDateOnly(item.end as string) && (item.start as string) <= (item.end as string)) {
+    return { kind: "custom", start: item.start as string, end: item.end as string };
+  }
+  return null;
+}
+
+/** Saved date range for repository pages. Returns null (default range) if nothing is saved or the table is missing. */
+export async function readActivityRange(): Promise<ActivityRangePreference | null> {
+  try {
+    const [row] = await getDb().select().from(preferences).where(eq(preferences.key, ACTIVITY_RANGE_KEY)).limit(1);
+    return row ? parseActivityRange(JSON.parse(row.value)) : null;
+  } catch (error) {
+    logError("Reading the saved activity range failed (run `npm run db:migrate` if the preferences table is missing)", error);
+    return null;
+  }
+}
+
+export async function saveActivityRange(range: ActivityRangePreference) {
+  const value = JSON.stringify(range);
+  await getDb().insert(preferences).values({ key: ACTIVITY_RANGE_KEY, value })
+    .onConflictDoUpdate({ target: preferences.key, set: { value, updatedAt: new Date().toISOString() } });
 }
 
 export async function getReportByRunId(runId: string): Promise<WeeklyReport | null> {
