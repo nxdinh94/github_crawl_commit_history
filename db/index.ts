@@ -1,15 +1,16 @@
-import Database from "better-sqlite3";
-import { drizzle } from "drizzle-orm/better-sqlite3";
-import { mkdirSync } from "node:fs";
-import path from "node:path";
+import { createClient } from "@libsql/client";
+import { drizzle } from "drizzle-orm/libsql";
+import { getDatabaseConfig } from "./config";
 import * as schema from "./schema";
 
 function createDatabase() {
-  const databasePath = path.resolve(/*turbopackIgnore: true*/ process.env.DATABASE_PATH || "data/commit-watch.sqlite");
-  mkdirSync(path.dirname(databasePath), { recursive: true });
-  const client = new Database(databasePath);
-  client.pragma("journal_mode = WAL");
-  client.pragma("busy_timeout = 5000");
+  const config = getDatabaseConfig();
+  const client = createClient(config);
+  if (config.url.startsWith("file:")) {
+    // Local file only: these pragmas are not supported over the Turso network protocol.
+    void client.execute("PRAGMA journal_mode = WAL").catch(() => {});
+    void client.execute("PRAGMA busy_timeout = 5000").catch(() => {});
+  }
   return drizzle({ client, schema });
 }
 

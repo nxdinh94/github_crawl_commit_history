@@ -28,6 +28,17 @@ Open [http://127.0.0.1:3000](http://127.0.0.1:3000). The app listens on loopback
 
 The SQLite database is created at `data/commit-watch.sqlite`. Set `DATABASE_PATH` in `.env.local` to choose another location. Back up this file to preserve repositories, roster, settings, cached commit details, and reports.
 
+## Deploy on Vercel (Turso)
+
+Vercel's filesystem is not persistent, so a local SQLite file would lose data. Use [Turso](https://turso.tech) (hosted libSQL, SQLite-compatible) instead:
+
+1. Create a database: in the Vercel project, **Storage → Create Database → Turso**, or with the Turso CLI (`turso db create commit-watch`, then `turso db show commit-watch --url` and `turso db tokens create commit-watch`).
+2. Set `TURSO_DATABASE_URL` and `TURSO_AUTH_TOKEN` in the Vercel project's environment variables (plus `GITHUB_TOKEN` and any integration variables).
+3. Apply migrations once from your machine with the same two variables in `.env.local` (or the shell): `npm run db:migrate`. Re-run it whenever new migrations are added.
+4. Optional: copy existing local data with `sqlite3 data/commit-watch.sqlite .dump > dump.sql` and `turso db shell commit-watch < dump.sql` (into an empty database, instead of step 3).
+
+When `TURSO_DATABASE_URL` is set, the app and `npm run db:migrate` use Turso; otherwise they use the local file at `DATABASE_PATH`.
+
 ## Run with Docker
 
 Docker Compose builds and starts the production app, applies database migrations on startup, and stores SQLite in a named Docker volume so it survives container restarts and rebuilds. SQLite is embedded in the app, so it does not need its own database container.

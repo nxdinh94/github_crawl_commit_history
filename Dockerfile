@@ -2,7 +2,7 @@ FROM node:22-bookworm-slim AS dependencies
 
 WORKDIR /app
 
-# better-sqlite3 is a native module and may need to compile for the container.
+# Native modules (libsql, better-sqlite3 for dev scripts) may need to compile for the container.
 RUN apt-get update \
   && apt-get install -y --no-install-recommends python3 make g++ \
   && rm -rf /var/lib/apt/lists/*
