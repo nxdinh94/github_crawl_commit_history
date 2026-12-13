@@ -3,12 +3,12 @@
 import Link from "next/link";
 import { useMemo, useState } from "react";
 import { toast } from "sonner";
-import { ArrowUpRight, Check, ChevronRight, FolderGit2, LoaderCircle, Mail, MailCheck, Plus, ShieldCheck, Trash2, X } from "lucide-react";
+import { ArrowUpRight, Check, ChevronRight, FolderGit2, LoaderCircle, Mail, MailCheck, Plus, Search, ShieldCheck, Trash2, UserRound, X } from "lucide-react";
 import { AlertDialog, AlertDialogAction, AlertDialogCancel, AlertDialogContent, AlertDialogDescription, AlertDialogFooter, AlertDialogHeader, AlertDialogTitle } from "@/components/ui/alert-dialog";
 import { Button } from "@/components/ui/button";
 import { Textarea } from "@/components/ui/textarea";
 import { Dot, EmptyState, PageHeader, Panel, SkeletonRows, type Tone } from "@/components/workspace/ui";
-import { errorText, logClientError, useWorkspace } from "@/components/workspace/workspace-provider";
+import { errorText, logClientError, useWorkspace, type RosterMember } from "@/components/workspace/workspace-provider";
 import { normalizeUsername, plural } from "@/lib/format";
 import type { Repository, WeeklyReport } from "@/lib/types";
 import { cn } from "@/lib/utils";
@@ -22,14 +22,39 @@ function ownerCommits(report: WeeklyReport, repo: Repository) {
   return owner && report.repositoryResults.length === 1 && report.repositoryResults[0]?.repositoryId === repo.id ? owner.commitCount : 0;
 }
 
+type SearchMatch = { repo: Repository; contributors: string[] };
+
+function contributorsByRepository(report: WeeklyReport | null, roster: RosterMember[]) {
+  const names = new Map(roster.map((member) => [normalizeUsername(member.githubUsername), member.displayName]));
+  const byRepo = new Map<string, { label: string; terms: string[] }[]>();
+  for (const contributor of report?.contributors ?? []) {
+    const displayName = names.get(normalizeUsername(contributor.githubUsername));
+    const entry = { label: displayName ? `${displayName} (${contributor.githubUsername})` : contributor.githubUsername, terms: [contributor.githubUsername, displayName ?? ""] };
+    for (const item of contributor.repositories) byRepo.set(item.repositoryId, [...(byRepo.get(item.repositoryId) ?? []), entry]);
+  }
+  return byRepo;
+}
+
 export default function RepositoriesPage() {
-  const { repositories, report, integrations, loading, loaded, refresh, api } = useWorkspace();
+  const { repositories, roster, report, integrations, loading, loaded, refresh, api } = useWorkspace();
+  const [query, setQuery] = useState("");
   const [adding, setAdding] = useState(false);
   const [pendingRemove, setPendingRemove] = useState<Repository | null>(null);
   const [removing, setRemoving] = useState(false);
   const [sendingId, setSendingId] = useState<string | null>(null);
   const [sentIds, setSentIds] = useState<Set<string>>(() => new Set());
   const showForm = adding || (loaded && !repositories.length);
+  const term = query.trim().toLowerCase();
+  const matches = useMemo<SearchMatch[]>(() => {
+    if (!term) return repositories.map((repo) => ({ repo, contributors: [] }));
+    const byRepo = contributorsByRepository(report, roster);
+    const hit = (value: string | null | undefined) => !!value && value.toLowerCase().includes(term);
+    return repositories.flatMap((repo) => {
+      const contributors = (byRepo.get(repo.id) ?? []).filter((item) => item.terms.some(hit)).map((item) => item.label);
+      const repoHit = hit(`${repo.owner}/${repo.name}`) || hit(repo.ownerEmail);
+      return repoHit || contributors.length ? [{ repo, contributors }] : [];
+    });
+  }, [term, repositories, report, roster]);
 
   const remove = async () => {
     if (!pendingRemove) return;
@@ -66,13 +91,24 @@ export default function RepositoriesPage() {
       {showForm ? <AddRepositories existing={repositories} onDone={() => setAdding(false)} canCancel={repositories.length > 0} /> : null}
 
       <Panel className={showForm ? "mt-6" : undefined} title={loaded ? plural(repositories.length, "repository", "repositories") : "Repositories"}
-        description={report ? "“This week” reflects the latest report." : "Run a crawl to see weekly activity."}>
-        {!loaded && loading ? <SkeletonRows /> : repositories.length ? (
+        description={term && loaded ? `${plural(matches.length, "match", "matches")} for “${query.trim()}”` : report ? "“This week” reflects the latest report." : "Run a crawl to see weekly activity."}
+        actions={repositories.length ? (
+          <label className="relative flex items-center">
+            <Search className="pointer-events-none absolute left-2.5 size-4 text-faint" aria-hidden="true" />
+            <input type="search" value={query} onChange={(event) => setQuery(event.target.value)} placeholder="Repo, contributor, email" aria-label="Search repositories by name, contributor or email"
+              className="h-8 w-40 rounded-md border border-line-strong bg-surface pr-2 pl-8 text-[13px] placeholder:text-faint focus-visible:border-brand focus-visible:outline-none sm:w-60" />
+          </label>
+        ) : null}>
+        {!loaded && loading ? <SkeletonRows /> : repositories.length && !matches.length ? (
+          <EmptyState compact icon={Search} title="No matching repositories" action={<Button variant="outline" size="sm" onClick={() => setQuery("")}>Clear search</Button>}>
+            Nothing matches “{query.trim()}”. Search checks repository names, owner emails, and contributors from the latest report.
+          </EmptyState>
+        ) : repositories.length ? (
           <ul className="divide-y divide-line border-t border-line">
             <li aria-hidden="true" className="hidden grid-cols-[minmax(0,1.3fr)_minmax(0,1fr)_minmax(0,1fr)_auto] gap-x-4 bg-sunken/60 px-5 py-2 text-[12px] font-medium text-muted-foreground md:grid">
               <span>Repository</span><span>Owner contact</span><span>This week</span><span className="w-[76px]" />
             </li>
-            {repositories.map((repo) => {
+            {matches.map(({ repo, contributors }) => {
               const result = report?.repositoryResults.find((item) => item.repositoryId === repo.id);
               const commits = report && result ? ownerCommits(report, repo) : null;
               const ownerIdle = result?.status === "completed" && commits === 0;
@@ -88,7 +124,9 @@ export default function RepositoriesPage() {
                     <span className="grid size-9 shrink-0 place-items-center rounded-lg bg-sunken text-muted-foreground group-hover:bg-brand-soft group-hover:text-brand-ink"><FolderGit2 className="size-[18px]" /></span>
                     <span className="min-w-0">
                       <span className="block truncate text-[14px]"><span className="text-muted-foreground">{repo.owner}/</span><span className="font-semibold text-ink group-hover:text-brand">{repo.name}</span></span>
-                      <span className="flex items-center gap-1 text-[12px] text-muted-foreground">View commits <ChevronRight className="size-3" /></span>
+                      {contributors.length
+                        ? <span className="flex min-w-0 items-center gap-1 text-[12px] text-brand-ink"><UserRound className="size-3 shrink-0" /><span className="truncate" title={contributors.join(", ")}>{contributors.join(", ")}</span></span>
+                        : <span className="flex items-center gap-1 text-[12px] text-muted-foreground">View commits <ChevronRight className="size-3" /></span>}
                     </span>
                   </Link>
                   <div className="order-3 col-span-2 min-w-0 pl-12 text-[13px] md:order-none md:col-span-1 md:pl-0">
